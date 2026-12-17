@@ -1,0 +1,903 @@
+-- OMNI-ENGINE v7.6 – Aimbot Takım Kontrolü eklendi
+-- UYARI: Roblox ToS'a aykırıdır. Ban riski vardır.
+
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Camera = Workspace.CurrentCamera
+local LocalPlayer = Players.LocalPlayer
+
+-- ===================== AYARLAR =====================
+local S = {
+    ESP_Chams = true,
+    ESP_TeamCheck = true,
+    ESP_Name = true,
+    ESP_Distance = true,
+    ESP_Health = true,
+
+    AIMBOT_ENABLED = true,
+    AIMBOT_KEY = Enum.KeyCode.E,
+    AIMBOT_FOV = 150,
+    AIMBOT_SMOOTH = 0.25,
+    AIMBOT_WALLCHECK = true,
+    AIMBOT_TEAMCHECK = true,
+    SHOW_FOV = true,
+
+    SPEED_ENABLED = false,
+    SPEED_VALUE = 16,
+    JUMP_ENABLED = false,
+    JUMP_VALUE = 50,
+    FLY_ENABLED = false,
+    FLY_SPEED = 50,
+
+    KEY_CHAMS = Enum.KeyCode.F8,
+    KEY_TEAM = Enum.KeyCode.F9,
+    KEY_NAME = Enum.KeyCode.F4,
+    KEY_DIST = Enum.KeyCode.F6,
+    KEY_HEALTH = Enum.KeyCode.F5,
+    KEY_WALLCHECK = Enum.KeyCode.F10,
+    KEY_AIMTEAM = Enum.KeyCode.F11,
+    KEY_TOGGLE_GUI = Enum.KeyCode.RightControl,
+}
+
+local CHAMS_TRANSPARENCY = 0.5
+local TEAM_COLOR = Color3.fromRGB(0, 255, 100)
+local ENEMY_COLOR = Color3.fromRGB(255, 60, 60)
+
+local Drawing = Drawing or nil
+if not Drawing then
+    warn("Drawing kütüphanesi yok – isim/uzaklık/can devre dışı.")
+    S.ESP_Name = false
+    S.ESP_Distance = false
+    S.ESP_Health = false
+end
+
+-- ===================== KAPANMA DURUMU =====================
+local KILLED = false
+local connections = {}
+local function addConn(conn) table.insert(connections, conn) end
+
+-- ===================== WALL CHECK =====================
+local function isVisible(targetPart)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {LocalPlayer.Character, targetPart.Parent}
+    local dir = targetPart.Position - Camera.CFrame.Position
+    local hit = Workspace:Raycast(Camera.CFrame.Position, dir, params)
+    return hit == nil
+end
+
+-- ===================== CHAMS =====================
+local chamsObjects = {}
+
+local function getTeamColor(player)
+    if not S.ESP_TeamCheck then return ENEMY_COLOR end
+    if LocalPlayer.Team and player.Team == LocalPlayer.Team then
+        return TEAM_COLOR
+    end
+    return ENEMY_COLOR
+end
+
+local function applyChams(player)
+    if player == LocalPlayer then return end
+    local character = player.Character
+    if not character then return end
+    local color = getTeamColor(player)
+    if chamsObjects[player] and chamsObjects[player].Parent == character then
+        chamsObjects[player].FillColor = color
+        return
+    end
+    if chamsObjects[player] then pcall(function() chamsObjects[player]:Destroy() end) end
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "OmniChams"
+    highlight.Adornee = character
+    highlight.FillColor = color
+    highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+    highlight.FillTransparency = CHAMS_TRANSPARENCY
+    highlight.OutlineTransparency = 0
+    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    highlight.Parent = character
+    chamsObjects[player] = highlight
+end
+
+local function removeChams(player)
+    local h = chamsObjects[player]
+    if h then pcall(function() h:Destroy() end) end
+    chamsObjects[player] = nil
+end
+
+local function updateChams()
+    if KILLED then return end
+    if S.ESP_Chams then
+        for _, p in pairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer and p.Character then applyChams(p) end
+        end
+    else
+        for p in pairs(chamsObjects) do removeChams(p) end
+    end
+end
+
+-- ===================== ESP =====================
+local espObjects = {}
+
+local function getCharacterScreenBox(character)
+    local minX, minY = math.huge, math.huge
+    local maxX, maxY = -math.huge, -math.huge
+    local any = false
+    for _, part in ipairs(character:GetDescendants()) do
+        if part:IsA("BasePart") then
+            local size = part.Size
+            local cf = part.CFrame
+            local corners = {
+                Vector3.new( size.X/2,  size.Y/2,  size.Z/2),
+                Vector3.new( size.X/2,  size.Y/2, -size.Z/2),
+                Vector3.new( size.X/2, -size.Y/2,  size.Z/2),
+                Vector3.new( size.X/2, -size.Y/2, -size.Z/2),
+                Vector3.new(-size.X/2,  size.Y/2,  size.Z/2),
+                Vector3.new(-size.X/2,  size.Y/2, -size.Z/2),
+                Vector3.new(-size.X/2, -size.Y/2,  size.Z/2),
+                Vector3.new(-size.X/2, -size.Y/2, -size.Z/2),
+            }
+            for _, offset in ipairs(corners) do
+                local worldPos = cf * offset
+                local screenPos, onScreen = Camera:WorldToViewportPoint(worldPos)
+                if onScreen then
+                    any = true
+                    if screenPos.X < minX then minX = screenPos.X end
+                    if screenPos.Y < minY then minY = screenPos.Y end
+                    if screenPos.X > maxX then maxX = screenPos.X end
+                    if screenPos.Y > maxY then maxY = screenPos.Y end
+                end
+            end
+        end
+    end
+    if not any then return nil end
+    return minX, minY, maxX, maxY
+end
+
+local function createESP(player)
+    if not Drawing then return end
+    if player == LocalPlayer then return end
+    if espObjects[player] then return end
+    local nameTag = Drawing.new("Text")
+    nameTag.Visible = false; nameTag.Size = 14; nameTag.Center = true; nameTag.Outline = true; nameTag.Text = player.Name
+    local distance = Drawing.new("Text")
+    distance.Visible = false; distance.Size = 12; distance.Center = true; distance.Outline = true; distance.Text = ""
+    local healthBg = Drawing.new("Square")
+    healthBg.Visible = false; healthBg.Color = Color3.fromRGB(40, 40, 40); healthBg.Thickness = 1; healthBg.Filled = true
+    local healthBar = Drawing.new("Square")
+    healthBar.Visible = false; healthBar.Thickness = 1; healthBar.Filled = true
+    espObjects[player] = { nameTag = nameTag, distance = distance, healthBg = healthBg, healthBar = healthBar }
+end
+
+local function updateESP()
+    if KILLED or not Drawing then return end
+    for player, objects in pairs(espObjects) do
+        local character = player.Character
+        if not character then
+            objects.nameTag.Visible = false; objects.distance.Visible = false
+            objects.healthBg.Visible = false; objects.healthBar.Visible = false
+            continue
+        end
+        local humanoid = character:FindFirstChild("Humanoid")
+        local head = character:FindFirstChild("Head")
+        local rootPart = character:FindFirstChild("HumanoidRootPart")
+        if not humanoid or not head or not rootPart then
+            objects.nameTag.Visible = false; objects.distance.Visible = false
+            objects.healthBg.Visible = false; objects.healthBar.Visible = false
+            continue
+        end
+        local minX, minY, maxX, maxY = getCharacterScreenBox(character)
+        if not minX then
+            objects.nameTag.Visible = false; objects.distance.Visible = false
+            objects.healthBg.Visible = false; objects.healthBar.Visible = false
+            continue
+        end
+        local color = getTeamColor(player)
+        local width = maxX - minX
+        local height = maxY - minY
+        local centerX = (minX + maxX) / 2
+
+        if S.ESP_Name then
+            objects.nameTag.Text = player.Name
+            objects.nameTag.Color = color
+            objects.nameTag.Position = Vector2.new(centerX, minY - 16)
+            objects.nameTag.Visible = true
+        else
+            objects.nameTag.Visible = false
+        end
+
+        if S.ESP_Distance then
+            local dist = (Camera.CFrame.Position - rootPart.Position).Magnitude
+            objects.distance.Text = string.format("%.0f m", dist)
+            objects.distance.Color = color
+            objects.distance.Position = Vector2.new(centerX, maxY + 4)
+            objects.distance.Visible = true
+        else
+            objects.distance.Visible = false
+        end
+
+        if S.ESP_Health then
+            local pct = math.clamp(humanoid.Health / humanoid.MaxHealth, 0, 1)
+            local barX = minX - 6
+            objects.healthBg.Size = Vector2.new(3, height)
+            objects.healthBg.Position = Vector2.new(barX, minY)
+            objects.healthBg.Color = Color3.fromRGB(40, 40, 40)
+            objects.healthBg.Visible = true
+            objects.healthBar.Size = Vector2.new(3, height * pct)
+            objects.healthBar.Position = Vector2.new(barX, minY + height * (1 - pct))
+            objects.healthBar.Color = Color3.fromRGB(0, 255, 100):Lerp(Color3.fromRGB(255, 60, 60), 1 - pct)
+            objects.healthBar.Visible = true
+        else
+            objects.healthBg.Visible = false
+            objects.healthBar.Visible = false
+        end
+    end
+end
+
+-- ===================== FOV DAİRESİ =====================
+local fovCircle = nil
+if Drawing then
+    fovCircle = Drawing.new("Circle")
+    if fovCircle then
+        fovCircle.Thickness = 1
+        fovCircle.NumSides = 64
+        fovCircle.Filled = false
+        fovCircle.Color = Color3.fromRGB(255, 255, 255)
+        fovCircle.Transparency = 1
+        fovCircle.Visible = false
+    end
+end
+
+local function updateFOVCircle()
+    if KILLED or not fovCircle then return end
+    if not S.SHOW_FOV then fovCircle.Visible = false; return end
+    fovCircle.Visible = true
+    fovCircle.Position = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+    fovCircle.Radius = S.AIMBOT_FOV
+end
+
+-- ===================== AIMBOT (TAKIM KONTROLÜ EKLENDİ) =====================
+local function getClosestTarget()
+    local closest = nil
+    local shortestDistance = S.AIMBOT_FOV
+    for _, player in pairs(Players:GetPlayers()) do
+        if player == LocalPlayer then continue end
+        -- TAKIM KONTROLÜ: aynı takımdaysa atla
+        if S.AIMBOT_TEAMCHECK and LocalPlayer.Team and player.Team == LocalPlayer.Team then
+            continue
+        end
+        local character = player.Character
+        if not character then continue end
+        local head = character:FindFirstChild("Head")
+        local humanoid = character:FindFirstChild("Humanoid")
+        if not head or not humanoid or humanoid.Health <= 0 then continue end
+        if S.AIMBOT_WALLCHECK and not isVisible(head) then continue end
+        local screenPos, onScreen = Camera:WorldToViewportPoint(head.Position)
+        if not onScreen then continue end
+        local distance = (Vector2.new(screenPos.X, screenPos.Y) - Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)).Magnitude
+        if distance < shortestDistance then shortestDistance = distance; closest = head end
+    end
+    return closest
+end
+
+local function aimAt(target)
+    if not target then return end
+    local targetPos = target.Position
+    local direction = (targetPos - Camera.CFrame.Position).Unit
+    local targetCFrame = CFrame.new(Camera.CFrame.Position, Camera.CFrame.Position + direction)
+    local alpha = math.clamp(S.AIMBOT_SMOOTH, 0.01, 1)
+    Camera.CFrame = Camera.CFrame:Lerp(targetCFrame, alpha)
+end
+
+local aiming = false
+addConn(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.KeyCode == S.AIMBOT_KEY then aiming = true end
+end))
+addConn(UserInputService.InputEnded:Connect(function(input, gameProcessed)
+    if input.KeyCode == S.AIMBOT_KEY then aiming = false end
+end))
+
+-- ===================== HAREKET =====================
+local flyBodyVelocity = nil
+local flyBodyGyro = nil
+
+local function getHumanoid()
+    local char = LocalPlayer.Character
+    if not char then return nil end
+    return char:FindFirstChildOfClass("Humanoid")
+end
+
+local function getRoot()
+    local char = LocalPlayer.Character
+    if not char then return nil end
+    return char:FindFirstChild("HumanoidRootPart")
+end
+
+local function applyMovement()
+    if KILLED then return end
+    local hum = getHumanoid()
+    local root = getRoot()
+    if not hum then return end
+    if S.SPEED_ENABLED then hum.WalkSpeed = S.SPEED_VALUE else hum.WalkSpeed = 16 end
+    if S.JUMP_ENABLED then hum.JumpPower = S.JUMP_VALUE else hum.JumpPower = 50 end
+    if S.FLY_ENABLED then
+        if root and not flyBodyVelocity then
+            flyBodyVelocity = Instance.new("BodyVelocity")
+            flyBodyVelocity.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+            flyBodyVelocity.Velocity = Vector3.zero
+            flyBodyVelocity.Parent = root
+            flyBodyGyro = Instance.new("BodyGyro")
+            flyBodyGyro.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
+            flyBodyGyro.P = 10000
+            flyBodyGyro.Parent = root
+        end
+        if flyBodyVelocity and root then
+            local dir = Vector3.zero
+            local camCF = Camera.CFrame
+            if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir += camCF.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir -= camCF.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir -= camCF.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir += camCF.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.new(0,1,0) end
+            if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then dir -= Vector3.new(0,1,0) end
+            flyBodyVelocity.Velocity = dir.Magnitude > 0 and dir.Unit * S.FLY_SPEED or Vector3.zero
+            flyBodyGyro.CFrame = camCF
+        end
+    else
+        if flyBodyVelocity then pcall(function() flyBodyVelocity:Destroy() end); flyBodyVelocity = nil end
+        if flyBodyGyro then pcall(function() flyBodyGyro:Destroy() end); flyBodyGyro = nil end
+    end
+end
+
+-- ===================== KEYBIND TOGGLE'LAR =====================
+local keyBindings = {
+    {key = "KEY_CHAMS",    var = "ESP_Chams",       name = "Chams"},
+    {key = "KEY_TEAM",     var = "ESP_TeamCheck",   name = "Team Check"},
+    {key = "KEY_NAME",     var = "ESP_Name",        name = "İsim"},
+    {key = "KEY_DIST",     var = "ESP_Distance",    name = "Uzaklık"},
+    {key = "KEY_HEALTH",   var = "ESP_Health",      name = "Can"},
+    {key = "KEY_WALLCHECK",var = "AIMBOT_WALLCHECK",name = "Aim Wall Check"},
+    {key = "KEY_AIMTEAM",  var = "AIMBOT_TEAMCHECK",name = "Aim Team Check"},
+}
+
+addConn(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if KILLED or gameProcessed then return end
+    for _, bind in ipairs(keyBindings) do
+        if input.KeyCode == S[bind.key] then
+            S[bind.var] = not S[bind.var]
+            print(string.format("[Omni] %s: %s", bind.name, S[bind.var] and "ON" or "OFF"))
+        end
+    end
+end))
+
+-- ===================== ANA DÖNGÜ =====================
+addConn(RunService.RenderStepped:Connect(function()
+    if KILLED then return end
+    updateChams()
+    updateESP()
+    updateFOVCircle()
+    applyMovement()
+    if S.AIMBOT_ENABLED and aiming then
+        local target = getClosestTarget()
+        if target then aimAt(target) end
+    end
+end))
+
+addConn(LocalPlayer.CharacterAdded:Connect(function()
+    flyBodyVelocity = nil
+    flyBodyGyro = nil
+end))
+
+-- ===================== OYUNCU YÖNETİMİ =====================
+addConn(Players.PlayerAdded:Connect(function(player)
+    player.CharacterAdded:Connect(function()
+        task.wait(0.5)
+        if KILLED then return end
+        applyChams(player)
+        createESP(player)
+    end)
+end))
+addConn(Players.PlayerRemoving:Connect(function(player)
+    removeChams(player)
+    local objects = espObjects[player]
+    if objects then
+        for _, obj in pairs(objects) do
+            if obj and obj.Remove then pcall(obj.Remove, obj) end
+        end
+        espObjects[player] = nil
+    end
+end))
+for _, player in pairs(Players:GetPlayers()) do
+    if player ~= LocalPlayer then
+        if player.Character then applyChams(player) end
+        createESP(player)
+    end
+end
+
+-- ===================== GUI =====================
+local CoreGui = game:GetService("CoreGui")
+local gui = Instance.new("ScreenGui")
+gui.Name = "OmniEngineGUI"
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+pcall(function() gui.Parent = CoreGui end)
+if not gui.Parent then gui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+
+local main = Instance.new("Frame")
+main.Size = UDim2.new(0, 620, 0, 420)
+main.Position = UDim2.new(0.5, -310, 0.5, -210)
+main.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+main.BorderSizePixel = 0
+main.Active = false
+main.Parent = gui
+local mc = Instance.new("UICorner"); mc.CornerRadius = UDim.new(0, 10); mc.Parent = main
+
+-- ===================== GÖRÜNMEZ KALIN KENAR + KESİNTİSİZ SÜRÜKLEME =====================
+local edgeThickness = 16
+local edgeInset = 0
+
+local dragging = false
+local dragStart = nil
+local startPos = nil
+
+local function makeDraggable(btn)
+    btn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = main.Position
+        end
+    end)
+end
+
+addConn(UserInputService.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - dragStart
+        main.Position = UDim2.new(
+            startPos.X.Scale, startPos.X.Offset + delta.X,
+            startPos.Y.Scale, startPos.Y.Offset + delta.Y
+        )
+    end
+end))
+
+addConn(UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end))
+
+local topEdge = Instance.new("TextButton")
+topEdge.Size = UDim2.new(1, 0, 0, edgeThickness)
+topEdge.Position = UDim2.new(0, 0, 0, 0)
+topEdge.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+topEdge.BackgroundTransparency = 1
+topEdge.BorderSizePixel = 0
+topEdge.Text = ""
+topEdge.AutoButtonColor = false
+topEdge.Active = true
+topEdge.Selectable = true
+topEdge.ZIndex = 50
+topEdge.Parent = main
+makeDraggable(topEdge)
+
+local bottomEdge = Instance.new("TextButton")
+bottomEdge.Size = UDim2.new(1, 0, 0, edgeThickness)
+bottomEdge.Position = UDim2.new(0, 0, 1, -edgeThickness)
+bottomEdge.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+bottomEdge.BackgroundTransparency = 1
+bottomEdge.BorderSizePixel = 0
+bottomEdge.Text = ""
+bottomEdge.AutoButtonColor = false
+bottomEdge.Active = true
+bottomEdge.Selectable = true
+bottomEdge.ZIndex = 50
+bottomEdge.Parent = main
+makeDraggable(bottomEdge)
+
+local leftEdge = Instance.new("TextButton")
+leftEdge.Size = UDim2.new(0, edgeThickness, 1, -edgeThickness*2)
+leftEdge.Position = UDim2.new(0, 0, 0, edgeThickness)
+leftEdge.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+leftEdge.BackgroundTransparency = 1
+leftEdge.BorderSizePixel = 0
+leftEdge.Text = ""
+leftEdge.AutoButtonColor = false
+leftEdge.Active = true
+leftEdge.Selectable = true
+leftEdge.ZIndex = 50
+leftEdge.Parent = main
+makeDraggable(leftEdge)
+
+local rightEdge = Instance.new("TextButton")
+rightEdge.Size = UDim2.new(0, edgeThickness, 1, -edgeThickness*2)
+rightEdge.Position = UDim2.new(1, -edgeThickness, 0, edgeThickness)
+rightEdge.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+rightEdge.BackgroundTransparency = 1
+rightEdge.BorderSizePixel = 0
+rightEdge.Text = ""
+rightEdge.AutoButtonColor = false
+rightEdge.Active = true
+rightEdge.Selectable = true
+rightEdge.ZIndex = 50
+rightEdge.Parent = main
+makeDraggable(rightEdge)
+
+-- ===================== BAŞLIK =====================
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 42)
+title.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+title.BorderSizePixel = 0
+title.Text = "  by efe universal script"
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 16
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = main
+local tc = Instance.new("UICorner"); tc.CornerRadius = UDim.new(0, 10); tc.Parent = title
+
+local divider = Instance.new("Frame")
+divider.Size = UDim2.new(1, -20, 0, 1)
+divider.Position = UDim2.new(0, 10, 0, 42)
+divider.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+divider.BorderSizePixel = 0
+divider.Parent = main
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.new(0, 28, 0, 28)
+minBtn.Position = UDim2.new(1, -70, 0, 7)
+minBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+minBtn.Text = "-"
+minBtn.TextColor3 = Color3.new(1, 1, 1)
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 18
+minBtn.Parent = title
+local minc = Instance.new("UICorner"); minc.CornerRadius = UDim.new(0, 5); minc.Parent = minBtn
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 28, 0, 28)
+closeBtn.Position = UDim2.new(1, -36, 0, 7)
+closeBtn.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 14
+closeBtn.Parent = title
+local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(0, 5); cc.Parent = closeBtn
+
+local content = Instance.new("Frame")
+content.Size = UDim2.new(1, -20, 1, -76)
+content.Position = UDim2.new(0, 10, 0, 44)
+content.BackgroundTransparency = 1
+content.Parent = main
+
+local leftCol = Instance.new("ScrollingFrame")
+leftCol.Size = UDim2.new(0.5, -5, 1, 0)
+leftCol.Position = UDim2.new(0, 0, 0, 0)
+leftCol.BackgroundTransparency = 1
+leftCol.BorderSizePixel = 0
+leftCol.ScrollBarThickness = 3
+leftCol.AutomaticCanvasSize = Enum.AutomaticSize.Y
+leftCol.CanvasSize = UDim2.new(0, 0, 0, 0)
+leftCol.Parent = content
+
+local leftList = Instance.new("UIListLayout")
+leftList.Padding = UDim.new(0, 5)
+leftList.SortOrder = Enum.SortOrder.LayoutOrder
+leftList.Parent = leftCol
+
+local rightCol = Instance.new("ScrollingFrame")
+rightCol.Size = UDim2.new(0.5, -5, 1, 0)
+rightCol.Position = UDim2.new(0.5, 5, 0, 0)
+rightCol.BackgroundTransparency = 1
+rightCol.BorderSizePixel = 0
+rightCol.ScrollBarThickness = 3
+rightCol.AutomaticCanvasSize = Enum.AutomaticSize.Y
+rightCol.CanvasSize = UDim2.new(0, 0, 0, 0)
+rightCol.Parent = content
+
+local rightList = Instance.new("UIListLayout")
+rightList.Padding = UDim.new(0, 5)
+rightList.SortOrder = Enum.SortOrder.LayoutOrder
+rightList.Parent = rightCol
+
+-- ===================== KILL UI =====================
+local killBtn = Instance.new("TextButton")
+killBtn.Size = UDim2.new(0, 120, 0, 26)
+killBtn.Position = UDim2.new(1, -130, 1, -32)
+killBtn.BackgroundColor3 = Color3.fromRGB(150, 30, 30)
+killBtn.Text = "KILL UI"
+killBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+killBtn.Font = Enum.Font.GothamBold
+killBtn.TextSize = 12
+killBtn.ZIndex = 20
+killBtn.Parent = main
+local kbc = Instance.new("UICorner"); kbc.CornerRadius = UDim.new(0, 5); kbc.Parent = killBtn
+
+local function killUI()
+    if KILLED then return end
+    KILLED = true
+
+    for _, conn in ipairs(connections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    connections = {}
+
+    for _, p in pairs(Players:GetPlayers()) do removeChams(p) end
+    for p in pairs(chamsObjects) do removeChams(p) end
+
+    for player, objects in pairs(espObjects) do
+        for _, obj in pairs(objects) do
+            if obj and obj.Remove then pcall(obj.Remove, obj) end
+        end
+        espObjects[player] = nil
+    end
+
+    if fovCircle and fovCircle.Remove then
+        pcall(function() fovCircle:Remove() end)
+        fovCircle = nil
+    end
+
+    if flyBodyVelocity then pcall(function() flyBodyVelocity:Destroy() end); flyBodyVelocity = nil end
+    if flyBodyGyro then pcall(function() flyBodyGyro:Destroy() end); flyBodyGyro = nil end
+
+    local hum = getHumanoid()
+    if hum then
+        pcall(function() hum.WalkSpeed = 16 end)
+        pcall(function() hum.JumpPower = 50 end)
+    end
+
+    pcall(function() gui:Destroy() end)
+
+    pcall(function()
+        if _G.OmniEngine then _G.OmniEngine = nil end
+        if getgenv then getgenv().OmniEngine = nil end
+    end)
+
+    print("[Omni] KILL UI – script tamamen kapatıldı ve silindi. Yeniden yüklemek için tekrar execute et.")
+end
+
+killBtn.MouseButton1Click:Connect(killUI)
+
+local minimized = false
+local originalSize = main.Size
+minBtn.MouseButton1Click:Connect(function()
+    minimized = not minimized
+    if minimized then
+        content.Visible = false
+        killBtn.Visible = false
+        main.Size = UDim2.new(0, 620, 0, 42)
+        minBtn.Text = "+"
+    else
+        content.Visible = true
+        killBtn.Visible = true
+        main.Size = originalSize
+        minBtn.Text = "-"
+    end
+end)
+closeBtn.MouseButton1Click:Connect(function()
+    gui.Enabled = false
+end)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if KILLED then return end
+    if input.KeyCode == S.KEY_TOGGLE_GUI then
+        gui.Enabled = not gui.Enabled
+    end
+end)
+
+-- ===================== WIDGET YARDIMCILARI =====================
+local function leftSection(text)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -5, 0, 24)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = text
+    lbl.TextColor3 = Color3.fromRGB(180, 160, 255)
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = leftCol
+end
+
+local function rightSection(text)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -5, 0, 24)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = text
+    lbl.TextColor3 = Color3.fromRGB(180, 160, 255)
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = rightCol
+end
+
+local function makeToggle(parent, name, key, bindKey)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -5, 0, 28)
+    row.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
+    row.BorderSizePixel = 0
+    row.Parent = parent
+    local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 5); rc.Parent = row
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -90, 1, 0)
+    lbl.Position = UDim2.new(0, 8, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = name .. (bindKey and (" [" .. S[bindKey].Name .. "]") or "")
+    lbl.TextColor3 = Color3.fromRGB(220, 220, 220)
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 38, 0, 18)
+    btn.Position = UDim2.new(1, -46, 0.5, -9)
+    btn.Text = S[key] and "ON" or "OFF"
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 10
+    btn.BackgroundColor3 = S[key] and Color3.fromRGB(80, 180, 100) or Color3.fromRGB(70, 70, 70)
+    btn.Parent = row
+    local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 4); bc.Parent = btn
+
+    btn.MouseButton1Click:Connect(function()
+        S[key] = not S[key]
+        btn.Text = S[key] and "ON" or "OFF"
+        btn.BackgroundColor3 = S[key] and Color3.fromRGB(80, 180, 100) or Color3.fromRGB(70, 70, 70)
+    end)
+end
+
+local function makeSlider(parent, name, key, minV, maxV, step, fmt)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -5, 0, 36)
+    row.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
+    row.BorderSizePixel = 0
+    row.Parent = parent
+    local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 5); rc.Parent = row
+
+    local function format(v) return fmt and fmt(v) or tostring(v) end
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -16, 0, 16)
+    lbl.Position = UDim2.new(0, 8, 0, 2)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = name .. ": " .. format(S[key])
+    lbl.TextColor3 = Color3.fromRGB(220, 220, 220)
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 11
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local bar = Instance.new("Frame")
+    bar.Size = UDim2.new(1, -16, 0, 5)
+    bar.Position = UDim2.new(0, 8, 0, 24)
+    bar.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+    bar.BorderSizePixel = 0
+    bar.Parent = row
+    local barc = Instance.new("UICorner"); barc.CornerRadius = UDim.new(0, 3); barc.Parent = bar
+
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new((S[key] - minV) / (maxV - minV), 0, 1, 0)
+    fill.BackgroundColor3 = Color3.fromRGB(140, 120, 220)
+    fill.BorderSizePixel = 0
+    fill.Parent = bar
+    local fc = Instance.new("UICorner"); fc.CornerRadius = UDim.new(0, 3); fc.Parent = fill
+
+    local dragging = false
+    local function setFromX(x)
+        local abs = bar.AbsolutePosition.X
+        local w = bar.AbsoluteSize.X
+        local pct = math.clamp((x - abs) / w, 0, 1)
+        local val = minV + (maxV - minV) * pct
+        val = math.floor(val / step + 0.5) * step
+        S[key] = val
+        lbl.Text = name .. ": " .. format(val)
+        fill.Size = UDim2.new(pct, 0, 1, 0)
+    end
+
+    bar.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging = true; setFromX(i.Position.X)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+            setFromX(i.Position.X)
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+end
+
+local function makeKeybind(parent, name, key)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -5, 0, 32)
+    row.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
+    row.BorderSizePixel = 0
+    row.Parent = parent
+    local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 5); rc.Parent = row
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -90, 1, 0)
+    lbl.Position = UDim2.new(0, 8, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = name
+    lbl.TextColor3 = Color3.fromRGB(220, 220, 220)
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 70, 0, 20)
+    btn.Position = UDim2.new(1, -78, 0.5, -10)
+    btn.Text = S[key].Name
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 10
+    btn.BackgroundColor3 = Color3.fromRGB(70, 70, 70)
+    btn.Parent = row
+    local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 4); bc.Parent = btn
+
+    local listening = false
+    btn.MouseButton1Click:Connect(function()
+        listening = true
+        btn.Text = "Bas..."
+    end)
+
+    UserInputService.InputBegan:Connect(function(i, gp)
+        if listening and i.UserInputType == Enum.UserInputType.Keyboard then
+            S[key] = i.KeyCode
+            btn.Text = i.KeyCode.Name
+            listening = false
+        end
+    end)
+end
+
+-- SOL SÜTUN
+leftSection("AIMBOT")
+makeToggle(leftCol, "Aimbot", "AIMBOT_ENABLED", "AIMBOT_KEY")
+makeToggle(leftCol, "FOV Dairesi", "SHOW_FOV", "AIMBOT_KEY")
+makeToggle(leftCol, "Wall Check", "AIMBOT_WALLCHECK", "KEY_WALLCHECK")
+makeToggle(leftCol, "Takım Kontrol", "AIMBOT_TEAMCHECK", "KEY_AIMTEAM")
+makeKeybind(leftCol, "Aim Tuşu", "AIMBOT_KEY")
+makeSlider(leftCol, "FOV", "AIMBOT_FOV", 20, 400, 10)
+makeSlider(leftCol, "Smoothness", "AIMBOT_SMOOTH", 0.05, 1, 0.05, function(v) return string.format("%.2f", v) end)
+
+leftSection("HAREKET")
+makeToggle(leftCol, "Speed", "SPEED_ENABLED", nil)
+makeSlider(leftCol, "Speed Değeri", "SPEED_VALUE", 16, 200, 1)
+makeToggle(leftCol, "Jump", "JUMP_ENABLED", nil)
+makeSlider(leftCol, "Jump Değeri", "JUMP_VALUE", 50, 300, 5)
+makeToggle(leftCol, "Fly", "FLY_ENABLED", nil)
+makeSlider(leftCol, "Fly Speed", "FLY_SPEED", 10, 300, 5)
+
+-- SAĞ SÜTUN
+rightSection("CHAMS")
+makeToggle(rightCol, "Chams", "ESP_Chams", "KEY_CHAMS")
+makeToggle(rightCol, "Takım Rengi", "ESP_TeamCheck", "KEY_TEAM")
+
+rightSection("ESP")
+makeToggle(rightCol, "İsim", "ESP_Name", "KEY_NAME")
+makeToggle(rightCol, "Uzaklık", "ESP_Distance", "KEY_DIST")
+makeToggle(rightCol, "Can", "ESP_Health", "KEY_HEALTH")
+
+rightSection("BİLGİ")
+local info = Instance.new("TextLabel")
+info.Size = UDim2.new(1, -5, 0, 80)
+info.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
+info.BorderSizePixel = 0
+info.Text = string.format("GUI: RightCtrl\nAim: %s\nChams: F8 | Takım: F9\nİsim: F4 | Uzaklık: F6 | Can: F5\nWallCheck: F10 | AimTeam: F11", S.AIMBOT_KEY.Name)
+info.TextColor3 = Color3.fromRGB(180, 180, 180)
+info.Font = Enum.Font.Gotham
+info.TextSize = 10
+info.Parent = rightCol
+local ic = Instance.new("UICorner"); ic.CornerRadius = UDim.new(0, 5); ic.Parent = info
+
+print("OMNI-ENGINE v7.6 – Aimbot Takım Kontrolü eklendi.")
